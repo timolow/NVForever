@@ -17,8 +17,9 @@ static COMBAT_MUSIC_OFF: AtomicBool = AtomicBool::new(false);
 
 /// The one shared owner of a console, a query or a Script Runner file's ToggleDisableSaves:
 /// those "share one mod index" [documented: GECK wiki ToggleDisableSaves], so none of them
-/// releases a mod's block. `CONSOLE_OR_RUNTIME` ranks above any plugin name, so this is a
-/// distinct key whatever the load order holds.
+/// releases a mod's block. Its leading `\u{1}` control character sorts `CONSOLE_OR_RUNTIME`
+/// below every plugin name, so it is a distinct key whatever the load order holds; ordering
+/// is never read, only equality, so this only keeps the name out of the plugin namespace.
 const CONSOLE_OR_RUNTIME: &str = "\u{1}console-or-runtime";
 
 /// Whether a script turned combat music off (ToggleCombatMusic); the engine's music
@@ -86,9 +87,9 @@ pub struct Jg7State {
     /// SetNiLODLevel's global override; `None` reads -1, the default [observed:
     /// jg7 diagnostics, GetNiLODLevel -1 before any SetNiLODLevel].
     pub lod_level: Option<i64>,
-    /// ToggleDisableSaves: the calling script's plugin (its lower-case name) that disabled
-    /// saving. Every console, query and Script Runner call counts as one shared plugin,
-    /// `CONSOLE_OR_RUNTIME` (#7229: those share one mod index
+    /// ToggleDisableSaves: the calling script's plugin that disabled saving, its load-order
+    /// own name (the file's spelling). Every console, query and Script Runner call counts as
+    /// one shared plugin, `CONSOLE_OR_RUNTIME` (#7229: those share one mod index
     /// [documented: "the console ... share one mod index"]).
     pub saves_disabled_by: BTreeSet<String>,
     /// SetUIUpdateSound: 1 quest failed, 2 quest added, 3 quest completed, 4 location
@@ -283,13 +284,13 @@ fn ini_text_value(text: &str, section: &str, key: &str) -> Option<String> {
     None
 }
 
-/// The owner of a ToggleDisableSaves call: the lower-case name of the calling script's
-/// plugin, or [`CONSOLE_OR_RUNTIME`] when a console, a query or a Script Runner file calls.
+/// The owner of a ToggleDisableSaves call: the calling script's plugin by its load-order own
+/// name, or [`CONSOLE_OR_RUNTIME`] when a console, a query or a Script Runner file calls.
 ///
 /// [`Game::other.plugin`] keys the same locks [`crate::nvse_other::OtherState::alt_locks`] holds, so
 /// this is the owner of record for a plugin. Console/query are empty there (game.rs
 /// `unit_plugin`) and a Script Runner file carries a non-load-order path; both share
-/// [`CONSOLE_OR_RUNTIME`], which ranks above any plugin name, so the console still cannot
+/// [`CONSOLE_OR_RUNTIME`], which sorts below every plugin name, so the console still cannot
 /// release a mod's block even scattered under 0xFF (#7229).
 pub(crate) fn mod_owner<'a>(g: &'a Game<'a>) -> &'a str {
     let plugin = g.other.plugin.as_str();
@@ -356,13 +357,16 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         "getnilodlevel" => XVal::Num(g.other.jg7.lod_level.unwrap_or(-1) as f64),
         // `on`: per mod, the plugin whose script calls it [documented: ToggleDisableSaves,
         // "stored on a per-mod basis"]. The owner is the calling script's plugin
-        // (`other.plugin`, lower-case; see [`mod_owner`]) — not the reference the script
-        // runs on, which a key-handler or main-loop callback has none of (#7229: JAM's
+        // (`other.plugin`, by its load-order name; see [`mod_owner`]) — not the reference the
+        // script runs on, which a key-handler or main-loop callback has none of (#7229: JAM's
         // bullet time runs ToggleDisableSaves from a key handler and a main-loop callback,
         // neither with a quest or self_ref, so the old reference-based owner keyed them
         // differently and the block never cleared). A console, a query or a Script Runner
-        // file shares one owner and never releases a mod's block ("Does not work when set
-        // from the console"). Loading a save clears it.
+        // file shares one owner, so it cannot release a mod's block — and neither is it
+        // released by a mod; a console call still blocks saving under that shared owner until
+        // it runs 0 or a save loads [hypothesis: "Does not work when set from the console"
+        // means the console cannot clear a mod's block, not that a console call does nothing].
+        // Loading a save clears it.
         "toggledisablesaves" => {
             let owner = mod_owner(g).to_string();
             if num(args, 0, 0.0) != 0.0 {
